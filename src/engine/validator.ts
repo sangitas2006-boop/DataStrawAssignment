@@ -7,7 +7,6 @@ import type {
   ConflictScope,
   CoverSuggestion,
   CoverageCell,
-  Employee,
   EntryState,
   ImpactLink,
   Process,
@@ -23,6 +22,7 @@ import {
   shortDate,
   weekdayOf,
 } from './calendar';
+import { findReplacementCandidates } from './replacements';
 
 const STATE_CAUSE: Partial<Record<EntryState, string>> = {
   WEEKLY_OFF: 'weekly off',
@@ -43,6 +43,7 @@ const DEFAULT_ROOT_CAUSE: Record<ConflictCode, string> = {
   WEEKLY_OFF_RISK: 'The primary owner does not work on an operating weekday.',
   MULTI_BRAND_IMPACT: 'A person was reallocated across brands to protect a floor.',
   OVERLAP: 'The roster violates the one-brand-per-person-per-day invariant.',
+  INCOMPATIBLE_ASSIGNMENT: 'The person has no assignment record for the brand they are on.',
   PREFERENCE_VIOLATION: 'Coverage required a preferred off day to be worked.',
   PENDING_TIME_OFF: 'A request is not approved yet, so it cannot block allocation.',
   COVERED_BY_BACKUP: 'The primary owner is absent and a backup met the floor.',
@@ -58,12 +59,6 @@ function dayAfter(iso: string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
     d.getDate(),
   ).padStart(2, '0')}`;
-}
-
-function employedState(employee: Employee, date: string): EntryState | null {
-  if (employee.joined_on && date < employee.joined_on) return 'NOT_STARTED';
-  if (employee.left_on && date > employee.left_on) return 'OFFBOARDED';
-  return null;
 }
 
 export function validateRoster(
@@ -103,7 +98,10 @@ export function validateRoster(
   const brandName = (id: string | null) => (id ? brandById.get(id)?.name ?? id : 'another brand');
 
   const push = (
-    conflict: Omit<Conflict, 'id' | 'scope' | 'root_cause' | 'impact_chain'> & {
+    conflict: Omit<
+      Conflict,
+      'id' | 'scope' | 'root_cause' | 'impact_chain' | 'affectedIds'
+    > & {
       root_cause?: string;
       impact_chain?: ImpactLink[];
     },
@@ -121,6 +119,14 @@ export function validateRoster(
       process_id: rest.process_id,
       employee_id: rest.employee_id,
     };
+    const chain = impact_chain ?? [];
+    const affectedIds = [
+      ...new Set(
+        [rest.employee_id, rest.brand_id, rest.process_id, ...chain.map((link) => link.id)].filter(
+          (id): id is string => Boolean(id),
+        ),
+      ),
+    ];
     conflicts.push({
       ...rest,
       id: `${rest.code}:${rest.date ?? 'month'}:${rest.process_id ?? rest.brand_id ?? ''}:${
@@ -128,125 +134,18 @@ export function validateRoster(
       }`,
       scope,
       root_cause: root_cause ?? DEFAULT_ROOT_CAUSE[rest.code],
-      impact_chain: impact_chain ?? [],
+      impact_chain: chain,
+      affectedIds,
     });
   };
 
-  const brandStaysCovered = (date: string, brandId: string, excludeId: string): boolean => {
-    const brand = brandById.get(brandId);
-    if (!brand) return false;
-    for (const process of data.processes.filter((p) => p.brand_id === brandId)) {
-      const resolution = resolveProcessDay(brand, process, date, data.holidays);
-      if (!resolution.operating) continue;
-      let count = 0;
-      for (const employeeId of assigneesOf(process.id)) {
-        if (employeeId === excludeId) continue;
-        const entry = entryAt.get(`${employeeId}|${date}`);
-        if (entry?.state === 'WORKING' && entry.brand_id === brandId) count += 1;
-      }
-      if (count < resolution.required) return false;
-    }
-    return true;
-  };
-
-  /** Longest consecutive run of working days ending on `date` (month-to-date). */
-  const runEndingOn = (employeeId: string, date: string): number => {
-    let run = 0;
-    let cursor = date;
-    for (let guard = 0; guard < 31; guard += 1) {
-      const entry = entryAt.get(`${employeeId}|${cursor}`);
-      if (!entry || entry.state !== 'WORKING') break;
-      run += 1;
-      const d = new Date(`${cursor}T00:00:00`);
-      d.setDate(d.getDate() - 1);
-      cursor = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-        d.getDate(),
-      ).padStart(2, '0')}`;
-    }
-    return run;
-  };
-
-  const findCover = (date: string, process: Process, brand: Brand): CoverSuggestion[] => {
-    const scored: Array<CoverSuggestion & { score: number }> = [];
-    for (const employee of data.employees) {
-      if (employee.status !== 'ACTIVE') continue;
-      const employment = employedState(employee, date);
-      if (employment) continue;
-      const entry = entryAt.get(`${employee.id}|${date}`);
-      if (!entry) continue;
-      if (entry.state !== 'WORKING' && entry.state !== 'STANDBY') continue;
-
-      const onProcess = (assignmentsByProcess.get(process.id) ?? []).some(
-        (a) => a.employee_id === employee.id,
-      );
-      const onBrand = data.assignments.some(
-        (a) => a.employee_id === employee.id && a.brand_id === brand.id,
-      );
-      const samePod = employee.pod_id === brand.pod_id;
-      const reliefPool = employee.pod_id === 'pod-juniper';
-      const run = runEndingOn(employee.id, dayBefore(date));
-      const parts: string[] = [];
-
-      if (entry.state === 'WORKING') {
-        if (!entry.brand_id || entry.brand_id === brand.id) continue;
-        if (!brandStaysCovered(date, entry.brand_id, employee.id)) continue;
-        scored.push({
-          employee_id: employee.id,
-          reason: `Could step off ${brandName(entry.brand_id)} — that brand stays covered`,
-          would_release_brand_id: entry.brand_id,
-          score: 40 + (onProcess ? 25 : 0) + (onBrand ? 15 : 0),
-          score_parts: [
-            'releasing brand survives the move',
-            onProcess ? `trained on ${process.name}` : `not trained on ${process.name}`,
-            `day ${run + 1} of the current run`,
-          ],
-        });
-        continue;
-      }
-
-      let score = 10;
-      let reason = 'Available today, no assignment on record';
-      if (onProcess) {
-        score = 100;
-        reason = `Trained on ${process.name}, free today`;
-        parts.push(`trained on ${process.name} (+100)`);
-      } else if (onBrand) {
-        score = 80;
-        reason = `Already works ${brand.name}, free today`;
-        parts.push(`already on ${brand.name} (+80)`);
-      } else if (samePod) {
-        score = 50;
-        reason = 'Pod peer, free today';
-        parts.push(`same pod (+50)`);
-      } else if (reliefPool) {
-        score = 60;
-        reason = 'Relief pool, free today';
-        parts.push(`relief pool (+60)`);
-      } else {
-        parts.push('cross-pod (+10)');
-      }
-      // Fairness: prefer shorter current runs, never enough to outrank training.
-      const fatiguePenalty = Math.max(0, run - 5) * 4;
-      if (fatiguePenalty) parts.push(`long run (−${fatiguePenalty})`);
-      if (entry.state === 'STANDBY') parts.push('unassigned today');
-      scored.push({
-        employee_id: employee.id,
-        reason,
-        score: score - fatiguePenalty,
-        score_parts: parts,
-      });
-    }
-    return scored
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 4)
-      .map(({ employee_id, reason, would_release_brand_id, score, score_parts }) => ({
-        employee_id,
-        reason,
-        would_release_brand_id,
-        score,
-        score_parts,
-      }));
-  };
+  /** One implementation, shared with the exported findReplacementCandidates. */
+  const findCover = (date: string, process: Process, brand: Brand): CoverSuggestion[] =>
+    findReplacementCandidates(
+      { date, brand_id: brand.id, process_id: process.id },
+      data,
+      { entries, coverage },
+    );
 
   // ---- 1. Coverage gaps ------------------------------------------------------------
   for (const cell of coverage) {
@@ -508,6 +407,34 @@ export function validateRoster(
       root_cause: 'The entry says working but no brand process is attached.',
       impact: 'The time is spent but no process floor benefits from it.',
       detail: `Marked working on ${longDate(entry.date)} but no brand process is attached. Check assignments for this person.`,
+      suggestions: [],
+    });
+  }
+
+  // ---- 7b. Incompatible assignments: working a brand with no assignment record ----
+  for (const entry of entries) {
+    if (entry.state !== 'WORKING' || !entry.brand_id) continue;
+    const trained = data.assignments.some(
+      (a) => a.employee_id === entry.employee_id && a.brand_id === entry.brand_id,
+    );
+    if (trained) continue;
+    push({
+      code: 'INCOMPATIBLE_ASSIGNMENT',
+      severity: 'warning',
+      date: entry.date,
+      brand_id: entry.brand_id,
+      process_id: entry.process_ids[0] ?? null,
+      employee_id: entry.employee_id,
+      title: `${nameOf(entry.employee_id)} is on ${brandName(entry.brand_id)} with no assignment`,
+      root_cause: `A manager pin placed ${nameOf(
+        entry.employee_id,
+      )} on a brand they have no assignment record for.`,
+      impact: `${brandName(entry.brand_id)} counts this cover, but no trained fallback exists for ${nameOf(
+        entry.employee_id,
+      )} on that brand.`,
+      detail: `${nameOf(entry.employee_id)} is working ${brandName(
+        entry.brand_id,
+      )} on ${longDate(entry.date)} without an assignment to that brand. The override is kept, because a manager asked for it, and surfaced so the gap in the training record is visible.`,
       suggestions: [],
     });
   }
@@ -829,13 +756,6 @@ export function validateRoster(
   });
 }
 
-function dayBefore(iso: string): string {
-  const d = new Date(`${iso}T00:00:00`);
-  d.setDate(d.getDate() - 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate(),
-  ).padStart(2, '0')}`;
-}
 
 export function conflictCounts(conflicts: Conflict[]): Record<Severity, number> {
   const tally: Record<Severity, number> = { blocker: 0, critical: 0, warning: 0, info: 0 };

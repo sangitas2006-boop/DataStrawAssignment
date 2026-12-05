@@ -5,9 +5,119 @@
  */
 import { createSeedData } from '../src/data/seed';
 import { generateRoster } from '../src/engine/scheduler';
-import { longDate } from '../src/engine/calendar';
+import { generateMonthlyRoster, validateRoster, findReplacementCandidates } from '../src/engine/api';
+import { longDate, monthDates, weekdayOf } from '../src/engine/calendar';
 
 const data = createSeedData();
+
+// ---------------------------------------------------------------------------
+// Contract checks for the code review. Any failure exits non-zero.
+// ---------------------------------------------------------------------------
+const failures: string[] = [];
+let assertions = 0;
+const check = (label: string, ok: boolean, detail = '') => {
+  assertions += 1;
+  if (!ok) failures.push(`${label}${detail ? ` — ${detail}` : ''}`);
+};
+
+// 1. Calendar: exact day counts and real weekdays for the chosen month.
+const calendarCases: Array<[string, number, string]> = [
+  ['2026-02', 28, 'SUN'],
+  ['2028-02', 29, 'TUE'],
+  ['2026-04', 30, 'WED'],
+  ['2026-12', 31, 'TUE'],
+];
+for (const [month, days, firstWeekday] of calendarCases) {
+  const dates = monthDates(month);
+  check(
+    `calendar ${month} has ${days} days starting ${firstWeekday}`,
+    dates.length === days && weekdayOf(dates[0]) === firstWeekday,
+    `${dates.length} days starting ${weekdayOf(dates[0])}`,
+  );
+  check(`calendar ${month} dates are unique`, new Set(dates).size === dates.length);
+}
+check('leap day is a real date', weekdayOf('2028-02-29') === 'TUE');
+
+// 2. Generator and validator: full employee-days, stable revalidation, structure.
+const december = generateMonthlyRoster('2026-12', data);
+const activeCount = data.employees.filter((e) => e.status === 'ACTIVE').length;
+check(
+  'generator covers every active employee-day',
+  december.entries.length === monthDates('2026-12').length * activeCount,
+  `${december.entries.length} entries for ${activeCount} people`,
+);
+const revalidated = validateRoster(december, data);
+check(
+  'validateRoster(roster, state) reproduces the stored conflicts',
+  revalidated.length === december.conflicts.length &&
+    revalidated.every((conflict, index) => conflict.id === december.conflicts[index].id),
+  `${revalidated.length} vs ${december.conflicts.length}`,
+);
+check(
+  'conflicts carry structured scope and affected ids',
+  december.conflicts.every(
+    (conflict) =>
+      conflict.scope !== undefined &&
+      Array.isArray(conflict.affectedIds) &&
+      Boolean(conflict.id && conflict.code && conflict.severity),
+  ),
+);
+
+// 3. Candidate finder: ranked, deduplicated, and only hard-available people.
+const gaps = december.coverage.filter((c) => c.operating && c.assigned < c.required);
+const candidateLists = gaps.map((gap) =>
+  findReplacementCandidates(
+    { date: gap.date, brand_id: gap.brand_id, process_id: gap.process_id },
+    data,
+    december,
+  ),
+);
+check(
+  'replacement finder returns ranked candidates for at least one gap',
+  candidateLists.some((list) => list.length > 0),
+);
+check(
+  'candidates are unique within a gap',
+  candidateLists.every(
+    (list) => new Set(list.map((candidate) => candidate.employee_id)).size === list.length,
+  ),
+);
+check(
+  'finder never proposes someone on leave, comp off or unavailable',
+  gaps.every((gap, index) =>
+    candidateLists[index].every((candidate) => {
+      const entry = december.entries.find(
+        (e) => e.employee_id === candidate.employee_id && e.date === gap.date,
+      );
+      return entry?.state === 'WORKING' || entry?.state === 'STANDBY';
+    }),
+  ),
+);
+
+// 4. Seed shape: roughly 80% of brands rest on one dedicated owner.
+const singleOwnerBrands = data.brands.filter((brand) => {
+  const processIds = data.processes.filter((p) => p.brand_id === brand.id).map((p) => p.id);
+  const primaries = new Set(
+    data.assignments
+      .filter((a) => a.is_primary_owner && processIds.includes(a.process_id))
+      .map((a) => a.employee_id),
+  );
+  return primaries.size === 1;
+});
+check(
+  'seed keeps ~80% of brands on one dedicated owner',
+  singleOwnerBrands.length >= Math.ceil(data.brands.length * 0.75),
+  `${singleOwnerBrands.length}/${data.brands.length}`,
+);
+
+if (failures.length) {
+  throw new Error(
+    `Contract checks failed (${failures.length} of ${assertions}):\n${failures
+      .map((failure) => `  x ${failure}`)
+      .join('\n')}`,
+  );
+}
+console.log(`Contract checks passed (${assertions} assertions).`);
 
 for (const month of ['2026-12', '2027-01', '2026-04']) {
   const roster = generateRoster(data, month);

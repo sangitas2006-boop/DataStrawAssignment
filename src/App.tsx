@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { NAV_ITEMS, type ViewKey } from './nav';
+import { useMemo, useState, type MouseEvent } from 'react';
+import { NAV_GROUPS, NAV_ITEMS, type ViewKey } from './nav';
 import { useStore } from './store/store';
 import { generateRoster } from './engine/scheduler';
 import { currentMonth, monthLabel, shiftMonth } from './engine/calendar';
@@ -15,6 +15,7 @@ import { Assumptions } from './views/Assumptions';
 import { ChangesView } from './views/Changes';
 import { KpiStrip } from './components/KpiStrip';
 import { PublishBar } from './components/PublishBar';
+import { Icon } from './components/Icon';
 import { cx } from './lib/utils';
 
 export default function App() {
@@ -25,6 +26,7 @@ export default function App() {
 
   const roster = useMemo(() => generateRoster(data, month), [data, month]);
   const active = NAV_ITEMS.find((item) => item.key === view) ?? NAV_ITEMS[0];
+  const blockers = roster.stats.blocker_count + roster.stats.critical_count;
 
   const exportRoster = () =>
     downloadText(`rota-desk-${month}-roster.csv`, rosterCsv(data, roster), 'text/csv;charset=utf-8');
@@ -41,52 +43,82 @@ export default function App() {
       'text/csv;charset=utf-8',
     );
 
+  const closeMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.closest('details')?.removeAttribute('open');
+  };
+
   return (
     <div className="app">
       <aside className="rail">
-        <div className="rail__brand">
-          <span className="rail__mark">Rota</span>
-          <span className="rail__mark rail__mark--accent">Desk</span>
+        <div className="rail__head">
+          <div className="rail__brand">
+            <span className="rail__logo" aria-hidden>
+              R
+            </span>
+            <span className="rail__wordmark">Rota Desk</span>
+          </div>
+
+          <button
+            type="button"
+            className="workspace"
+            onClick={() => setView('configure')}
+            aria-label="Meridian Group workspace"
+          >
+            <span className="workspace__logo" aria-hidden>
+              MG
+            </span>
+            <span className="workspace__text">
+              <strong>Meridian Group</strong>
+              <span>
+                {roster.stats.active_employee_count} people · {roster.stats.brand_count} brands
+              </span>
+            </span>
+            <Icon name="chevron" className="workspace__chev" />
+          </button>
         </div>
-        <p className="rail__tagline">Roster control for multi-brand operations</p>
 
         <nav className="rail__nav" aria-label="Sections">
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className={cx('rail__link', view === item.key && 'is-active')}
-              onClick={() => setView(item.key)}
-            >
-              <span>{item.label}</span>
-              {item.key === 'conflicts' &&
-                roster.stats.blocker_count + roster.stats.critical_count > 0 && (
-                  <span className="rail__badge">
-                    {roster.stats.blocker_count + roster.stats.critical_count}
-                  </span>
-                )}
-            </button>
+          {NAV_GROUPS.map((group) => (
+            <div className="rail__group" key={group.name}>
+              <p className="rail__group-label">{group.name}</p>
+              {group.items.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={cx('rail__link', view === item.key && 'is-active')}
+                  aria-current={view === item.key ? 'page' : undefined}
+                  onClick={() => setView(item.key)}
+                >
+                  <Icon name={item.icon} />
+                  <span>{item.label}</span>
+                  {item.key === 'conflicts' && blockers > 0 && (
+                    <span className="rail__badge">{blockers}</span>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
         <div className="rail__foot">
-          <button
-            type="button"
-            className="rail__assumption"
-            onClick={() => setShowAssumptions(true)}
-          >
-            Assumptions &amp; rules
+          <button type="button" className="rail__help" onClick={() => setShowAssumptions(true)}>
+            <Icon name="help" />
+            <span>How this plan works</span>
           </button>
-          <p className="rail__meta">
-            {roster.stats.active_employee_count} people · {roster.stats.brand_count} brands
-            <br />
-            {roster.stats.blocker_count} blocking · {roster.stats.warning_count} warnings
-          </p>
+
+          <div className="user-card">
+            <span className="user-card__avatar" aria-hidden>
+              PR
+            </span>
+            <span className="user-card__text">
+              <strong>Priya Raman</strong>
+              <span>Operations lead</span>
+            </span>
+          </div>
+
           <p className="rail__stamp">
-            Local workspace · v2
-            <br />
             {lastSaved
-              ? `Saved ${new Date(lastSaved).toLocaleTimeString(undefined, {
+              ? `Autosaved · ${new Date(lastSaved).toLocaleTimeString(undefined, {
                   hour: '2-digit',
                   minute: '2-digit',
                 })}`
@@ -98,57 +130,91 @@ export default function App() {
       <main className="main">
         <header className="topbar">
           <div className="topbar__lead">
-            <p className="eyebrow">{active.hint}</p>
+            <p className="topbar__crumb">
+              {active.group}
+              <span>/</span>
+              {monthLabel(month)}
+            </p>
             <h1>{active.label}</h1>
+            <p className="topbar__hint">{active.hint}</p>
           </div>
 
-          <div className="month-switch">
-            <button
-              type="button"
-              className="month-switch__arrow"
-              aria-label="Previous month"
-              onClick={() => setMonth((current) => shiftMonth(current, -1))}
-            >
-              ←
-            </button>
-            <div className="month-switch__center">
-              <input
-                type="month"
-                className="month-input"
-                value={month}
-                min="2024-01"
-                max="2030-12"
-                onChange={(event) => event.target.value && setMonth(event.target.value)}
-              />
-              <span className="month-switch__label">{monthLabel(month)}</span>
+          <div className="topbar__right">
+            <div className="month-switch">
+              <button
+                type="button"
+                className="month-switch__arrow"
+                aria-label="Previous month"
+                onClick={() => setMonth((current) => shiftMonth(current, -1))}
+              >
+                ←
+              </button>
+              <div className="month-switch__center">
+                <input
+                  type="month"
+                  className="month-input"
+                  value={month}
+                  min="2024-01"
+                  max="2030-12"
+                  onChange={(event) => event.target.value && setMonth(event.target.value)}
+                />
+                <span className="month-switch__label">{monthLabel(month)}</span>
+              </div>
+              <button
+                type="button"
+                className="month-switch__arrow"
+                aria-label="Next month"
+                onClick={() => setMonth((current) => shiftMonth(current, 1))}
+              >
+                →
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setMonth(currentMonth())}
+              >
+                Today
+              </button>
             </div>
-            <button
-              type="button"
-              className="month-switch__arrow"
-              aria-label="Next month"
-              onClick={() => setMonth((current) => shiftMonth(current, 1))}
-            >
-              →
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              onClick={() => setMonth(currentMonth())}
-            >
-              Today
-            </button>
-          </div>
 
-          <div className="topbar__actions">
-            <button type="button" className="btn btn--sm" onClick={exportRoster}>
-              Roster CSV
-            </button>
-            <button type="button" className="btn btn--sm" onClick={exportCoverage}>
-              Coverage CSV
-            </button>
-            <button type="button" className="btn btn--sm" onClick={exportConflicts}>
-              Flags CSV
-            </button>
+            <details className="menu">
+              <summary className="btn btn--sm">
+                Export
+                <Icon name="chevron" />
+              </summary>
+              <div className="menu__list">
+                <button
+                  type="button"
+                  className="menu__item"
+                  onClick={(event) => {
+                    exportRoster();
+                    closeMenu(event);
+                  }}
+                >
+                  Roster CSV
+                </button>
+                <button
+                  type="button"
+                  className="menu__item"
+                  onClick={(event) => {
+                    exportCoverage();
+                    closeMenu(event);
+                  }}
+                >
+                  Coverage CSV
+                </button>
+                <button
+                  type="button"
+                  className="menu__item"
+                  onClick={(event) => {
+                    exportConflicts();
+                    closeMenu(event);
+                  }}
+                >
+                  Flags CSV
+                </button>
+              </div>
+            </details>
           </div>
         </header>
 

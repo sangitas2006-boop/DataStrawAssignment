@@ -253,6 +253,7 @@ export type ConflictCode =
   | 'WEEKLY_OFF_RISK'
   | 'MULTI_BRAND_IMPACT'
   | 'OVERLAP'
+  | 'INCOMPATIBLE_ASSIGNMENT'
   | 'PREFERENCE_VIOLATION'
   | 'PENDING_TIME_OFF'
   | 'COVERED_BY_BACKUP'
@@ -291,6 +292,7 @@ export const CONFLICT_LABEL: Record<ConflictCode, string> = {
   WEEKLY_OFF_RISK: 'Weekly off vs operating day',
   MULTI_BRAND_IMPACT: 'Multi-brand impact',
   OVERLAP: 'Double booking',
+  INCOMPATIBLE_ASSIGNMENT: 'Untrained on assigned brand',
   PREFERENCE_VIOLATION: 'Preference not met',
   PENDING_TIME_OFF: 'Pending leave overlaps roster',
   COVERED_BY_BACKUP: 'Covered by backup',
@@ -343,6 +345,12 @@ export interface Conflict {
   impact_chain: ImpactLink[];
   detail: string;
   suggestions: CoverSuggestion[];
+  /**
+   * Every entity the flag points at (employee, brand, process and any impact
+   * chain nodes). Lets a view answer "what else does this touch?" without
+   * re-deriving ids from the prose.
+   */
+  affectedIds: string[];
 }
 
 /** One employee-day that differs between the published plan and today's plan. */
