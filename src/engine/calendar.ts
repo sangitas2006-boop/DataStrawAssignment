@@ -55,6 +55,13 @@ export function datesBetween(start: string, end: string): string[] {
   return out;
 }
 
+/** Date arithmetic on wall-clock days, used by the comp-off validity window. */
+export function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  return isoDate(d);
+}
+
 export function monthLabel(month: string): string {
   const [year, m] = month.split('-').map(Number);
   return `${MONTH_NAMES[m - 1]} ${year}`;

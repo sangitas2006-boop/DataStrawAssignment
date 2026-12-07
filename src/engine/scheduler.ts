@@ -96,6 +96,51 @@ export function generateRoster(data: AppData, month: string): Roster {
     processesByBrand.set(process.brand_id, list);
   }
 
+  /**
+   * Hard availability on any date: the same rules step 1 applies to today, asked
+   * about an arbitrary day. The lookahead reservation relies on it, so it must
+   * stay the single definition of "could this person work that day".
+   */
+  const availabilityOn = (employee: Employee, date: string): EntryState | null => {
+    const employment = employedOn(employee, date);
+    if (employment) return employment;
+    const timeOff = timeOffOnDate(data.timeOff, employee.id, date);
+    if (timeOff) return timeOffStateFor(timeOff);
+    const overrides = data.overrides.filter(
+      (override) => override.date === date && override.employee_id === employee.id,
+    );
+    if (overrides.some((override) => override.kind === 'FORCE_OFF')) return 'MANUAL_OFF';
+    const worksOnOff = overrides.some((override) => override.kind === 'WORK_ON_OFF');
+    if (employee.default_weekly_offs.includes(weekdayOf(date)) && !worksOnOff) {
+      return 'WEEKLY_OFF';
+    }
+    return null;
+  };
+
+  /**
+   * People who are the only eligible cover for at least one operating process on a
+   * date. Spending them on an earlier day strands that process, so the allocator
+   * treats them as reserved for the near future.
+   */
+  const soleCoverOn = (date: string): Set<string> => {
+    const reserved = new Set<string>();
+    const unavailable = new Set<string>();
+    for (const employee of activeEmployees) {
+      if (availabilityOn(employee, date)) unavailable.add(employee.id);
+    }
+    for (const brand of data.brands) {
+      for (const process of processesByBrand.get(brand.id) ?? []) {
+        const resolution = resolveProcessDay(brand, process, date, data.holidays);
+        if (!resolution.operating || resolution.required === 0) continue;
+        const eligible = (processAssignees.get(process.id) ?? []).filter(
+          (employeeId) => !unavailable.has(employeeId),
+        );
+        if (eligible.length === 1) reserved.add(eligible[0]);
+      }
+    }
+    return reserved;
+  };
+
   const entries: RosterEntry[] = [];
   const coverage: CoverageCell[] = [];
   /** Soft fairness signals, month-to-date: used only to break ties in allocation. */
@@ -103,40 +148,21 @@ export function generateRoster(data: AppData, month: string): Roster {
   const workedSoFar = new Map<string, number>();
 
   for (const date of dates) {
-    const weekday = weekdayOf(date);
     const workingBrand = new Map<string, string>();
     const workingProcesses = new Map<string, Set<string>>();
     const pulledFrom = new Map<string, string>();
+    const chainNote = new Map<string, string>();
     const blocked = new Map<string, EntryState>();
 
     const overridesToday = data.overrides.filter((o) => o.date === date);
-    const forcedOff = new Set(
-      overridesToday.filter((o) => o.kind === 'FORCE_OFF').map((o) => o.employee_id),
-    );
     const forcedWork = new Set(
       overridesToday.filter((o) => o.kind === 'WORK_ON_OFF').map((o) => o.employee_id),
     );
 
     // ---- Step 1: hard availability -------------------------------------------------
     for (const employee of activeEmployees) {
-      const employment = employedOn(employee, date);
-      if (employment) {
-        blocked.set(employee.id, employment);
-        continue;
-      }
-      const timeOff = timeOffOnDate(data.timeOff, employee.id, date);
-      if (timeOff) {
-        blocked.set(employee.id, timeOffStateFor(timeOff));
-        continue;
-      }
-      if (forcedOff.has(employee.id)) {
-        blocked.set(employee.id, 'MANUAL_OFF');
-        continue;
-      }
-      // A weekly off stays hard unless a manager explicitly records WORK_ON_OFF.
-      if (employee.default_weekly_offs.includes(weekday) && !forcedWork.has(employee.id)) {
-        blocked.set(employee.id, 'WEEKLY_OFF');
-      }
+      const blockedState = availabilityOn(employee, date);
+      if (blockedState) blocked.set(employee.id, blockedState);
     }
 
     // ---- Step 2: manual assignments are pinned first --------------------------------
@@ -183,6 +209,18 @@ export function generateRoster(data: AppData, month: string): Roster {
       return a.candidates.length - b.candidates.length;
     });
 
+    // ---- Step 3b: reservation for the next two days --------------------------------
+    // Someone who is the only eligible cover for an operating process tomorrow is
+    // expensive to spend today, even when they are the convenient choice. The
+    // penalty is small: a real coverage gain still wins.
+    const reservedSoon = new Set<string>();
+    const dayIndex = dates.indexOf(date);
+    for (const offset of [1, 2]) {
+      const upcoming = dates[dayIndex + offset];
+      if (!upcoming) continue;
+      for (const employeeId of soleCoverOn(upcoming)) reservedSoon.add(employeeId);
+    }
+
     // ---- Step 4: allocate people; coverage first, primary owners preferred ----------
     for (const demand of demands) {
       const { brand } = demand;
@@ -204,7 +242,8 @@ export function generateRoster(data: AppData, month: string): Roster {
         if (!unmet.length) break;
 
         let bestId: string | null = null;
-        let bestScore = 0;
+        let bestGain = 0;
+        let bestSecondary = Number.NEGATIVE_INFINITY;
         for (const employeeId of demand.candidates) {
           if (chosen.has(employeeId) || workingBrand.has(employeeId)) continue;
           const trained = trainedFor.get(employeeId)?.get(brand.id);
@@ -223,14 +262,18 @@ export function generateRoster(data: AppData, month: string): Roster {
             if (isPrimary) primaryBonus += 2;
           }
           if (!gain) continue;
-          // Fairness tie-break: prefer the person with the shorter current run and
-          // the lighter month. It never outranks coverage — 100 points per process.
+          // Coverage is lexicographic: covering more processes wins outright, and
+          // fairness, fatigue and reservation only order candidates that cover the
+          // same amount. A single blended score let a long run subtract more than a
+          // whole process was worth and silently leave a needed cell empty.
           const fatiguePenalty =
             Math.max(0, (streak.get(employeeId) ?? 0) - 5) * 6 +
             Math.max(0, (workedSoFar.get(employeeId) ?? 0) - 20);
-          const score = gain * 100 + primaryBonus * 10 - fatiguePenalty;
-          if (score > bestScore) {
-            bestScore = score;
+          const reservationPenalty = reservedSoon.has(employeeId) ? 30 : 0;
+          const secondary = primaryBonus * 10 - fatiguePenalty - reservationPenalty;
+          if (gain > bestGain || (gain === bestGain && secondary > bestSecondary)) {
+            bestGain = gain;
+            bestSecondary = secondary;
             bestId = employeeId;
           }
         }
@@ -245,6 +288,69 @@ export function generateRoster(data: AppData, month: string): Roster {
     // ---- Step 5: repair remaining gaps by releasing someone whose brand survives it --
     const covers = (employeeId: string, processId: string) =>
       workingProcesses.get(employeeId)?.has(processId) ?? false;
+
+    /**
+     * Chain repair. A brand sitting at its exact floor cannot release anyone in the
+     * one-hop pass above, but a standby colleague trained for that brand can take
+     * over its floors and free the specialist for the gap. Bounded to one backfill
+     * per move, and only when the backfill covers every process the mover held.
+     */
+    const tryChainRepair = (targetBrandId: string, targetProcessId: string): boolean => {
+      for (const moverId of processAssignees.get(targetProcessId) ?? []) {
+        const fromBrandId = workingBrand.get(moverId);
+        if (!fromBrandId || fromBrandId === targetBrandId) continue;
+        if (blocked.has(moverId)) continue;
+
+        const sourceBrand = brandById.get(fromBrandId);
+        if (!sourceBrand) continue;
+
+        // Which of the source brand's floors would the mover's departure break?
+        const uncovered: string[] = [];
+        for (const sourceProcess of processesByBrand.get(fromBrandId) ?? []) {
+          const resolution = resolveProcessDay(sourceBrand, sourceProcess, date, data.holidays);
+          if (!resolution.operating || resolution.required === 0) continue;
+          const stillCovered = [...workingBrand.entries()].filter(
+            ([employeeId, brandId]) =>
+              brandId === fromBrandId &&
+              employeeId !== moverId &&
+              (workingProcesses.get(employeeId)?.has(sourceProcess.id) ?? false),
+          ).length;
+          if (stillCovered < resolution.required) uncovered.push(sourceProcess.id);
+        }
+        // Nothing breaks: the one-hop pass owns that case.
+        if (!uncovered.length) continue;
+
+        const backfill = activeEmployees.find((employee) => {
+          if (employee.id === moverId || blocked.has(employee.id)) return false;
+          if (workingBrand.has(employee.id)) return false;
+          const trained = trainedFor.get(employee.id)?.get(fromBrandId);
+          return Boolean(trained) && uncovered.every((processId) => trained?.has(processId));
+        });
+        if (!backfill) continue;
+
+        workingBrand.set(backfill.id, fromBrandId);
+        workingProcesses.set(
+          backfill.id,
+          new Set(trainedFor.get(backfill.id)?.get(fromBrandId) ?? []),
+        );
+        workingBrand.set(moverId, targetBrandId);
+        workingProcesses.set(
+          moverId,
+          new Set(trainedFor.get(moverId)?.get(targetBrandId) ?? []),
+        );
+        pulledFrom.set(moverId, fromBrandId);
+        chainNote.set(
+          moverId,
+          `Moved from ${sourceBrand.name} to plug a gap; ${backfill.name} backfilled ${sourceBrand.name}.`,
+        );
+        chainNote.set(
+          backfill.id,
+          `Backfilled ${sourceBrand.name} so ${brandById.get(targetBrandId)?.name ?? 'the other brand'} could be covered.`,
+        );
+        return true;
+      }
+      return false;
+    };
 
     for (const demand of demands) {
       for (const cell of demand.open) {
@@ -275,6 +381,9 @@ export function generateRoster(data: AppData, month: string): Roster {
             moved = true;
             break;
           }
+          // Two-hop: the source brand is at its floor, but a standby colleague can
+          // hold that floor while the specialist moves across.
+          if (!moved) moved = tryChainRepair(demand.brand.id, cell.process.id);
           if (!moved) break;
         }
       }
@@ -293,7 +402,10 @@ export function generateRoster(data: AppData, month: string): Roster {
         brand = brandId;
         processIds = [...(workingProcesses.get(employee.id) ?? [])];
         const from = pulledFrom.get(employee.id);
-        if (from) {
+        const chain = chainNote.get(employee.id);
+        if (chain) {
+          note = chain;
+        } else if (from) {
           note = `Moved from ${brandById.get(from)?.name ?? from} to plug a gap.`;
         } else if (forcedWork.has(employee.id)) {
           note = 'Weekly off overridden by a manager for this day.';

@@ -1,4 +1,4 @@
-import { useMemo, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { NAV_GROUPS, NAV_ITEMS, type ViewKey } from './nav';
 import { useStore } from './store/store';
 import { generateRoster } from './engine/scheduler';
@@ -13,9 +13,11 @@ import { PeopleView } from './views/People';
 import { ConfigureView } from './views/Configure';
 import { Assumptions } from './views/Assumptions';
 import { ChangesView } from './views/Changes';
+import { Home } from './views/Home';
 import { KpiStrip } from './components/KpiStrip';
 import { PublishBar } from './components/PublishBar';
 import { Icon } from './components/Icon';
+import { LogoMark } from './components/Logo';
 import { cx } from './lib/utils';
 
 export default function App() {
@@ -23,6 +25,19 @@ export default function App() {
   const [view, setView] = useState<ViewKey>('overview');
   const [month, setMonth] = useState(currentMonth());
   const [showAssumptions, setShowAssumptions] = useState(false);
+  const [route, setRoute] = useState(() => window.location.hash.replace(/^#\/?/, ''));
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(window.location.hash.replace(/^#\/?/, ''));
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const go = (next: string) => {
+    window.location.hash = next ? `/${next}` : '/';
+    setRoute(next);
+    window.scrollTo(0, 0);
+  };
 
   const roster = useMemo(() => generateRoster(data, month), [data, month]);
   const active = NAV_ITEMS.find((item) => item.key === view) ?? NAV_ITEMS[0];
@@ -43,20 +58,34 @@ export default function App() {
       'text/csv;charset=utf-8',
     );
 
+  const switchView = (next: ViewKey) => {
+    setView(next);
+    window.scrollTo(0, 0);
+  };
+
   const closeMenu = (event: MouseEvent<HTMLButtonElement>) => {
     event.currentTarget.closest('details')?.removeAttribute('open');
   };
+
+  if (route !== 'workspace') {
+    return <Home data={data} roster={roster} month={month} onEnter={() => go('workspace')} />;
+  }
 
   return (
     <div className="app">
       <aside className="rail">
         <div className="rail__head">
-          <div className="rail__brand">
-            <span className="rail__logo" aria-hidden>
-              R
+          <button
+            type="button"
+            className="rail__brand"
+            onClick={() => go('')}
+            aria-label="Rota Desk home"
+          >
+            <LogoMark size={26} tone="cream" />
+            <span className="rail__wordmark">
+              Rota <em>Desk</em>
             </span>
-            <span className="rail__wordmark">Rota Desk</span>
-          </div>
+          </button>
 
           <button
             type="button"
@@ -87,7 +116,7 @@ export default function App() {
                   type="button"
                   className={cx('rail__link', view === item.key && 'is-active')}
                   aria-current={view === item.key ? 'page' : undefined}
-                  onClick={() => setView(item.key)}
+                  onClick={() => switchView(item.key)}
                 >
                   <Icon name={item.icon} />
                   <span>{item.label}</span>
@@ -219,11 +248,11 @@ export default function App() {
         </header>
 
         <KpiStrip roster={roster} month={month} />
-        <PublishBar data={data} roster={roster} month={month} onNavigate={setView} />
+        <PublishBar data={data} roster={roster} month={month} onNavigate={switchView} />
 
         <div className="view">
           {view === 'overview' && (
-            <Overview data={data} roster={roster} month={month} onNavigate={setView} />
+            <Overview data={data} roster={roster} month={month} onNavigate={switchView} />
           )}
           {view === 'roster' && <RosterView data={data} roster={roster} month={month} />}
           {view === 'coverage' && <CoverageView data={data} roster={roster} month={month} />}

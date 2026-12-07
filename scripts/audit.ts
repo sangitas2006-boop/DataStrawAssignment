@@ -6,7 +6,9 @@
 import { createSeedData } from '../src/data/seed';
 import { generateRoster } from '../src/engine/scheduler';
 import { generateMonthlyRoster, validateRoster, findReplacementCandidates } from '../src/engine/api';
-import { longDate, monthDates, weekdayOf } from '../src/engine/calendar';
+import { addDays, longDate, monthDates, weekdayOf } from '../src/engine/calendar';
+import { compOffCredits, compOffLedger, COMP_OFF_VALID_DAYS } from '../src/engine/compoff';
+import type { AppData } from '../src/types';
 
 const data = createSeedData();
 
@@ -108,6 +110,203 @@ check(
   'seed keeps ~80% of brands on one dedicated owner',
   singleOwnerBrands.length >= Math.ceil(data.brands.length * 0.75),
   `${singleOwnerBrands.length}/${data.brands.length}`,
+);
+
+// 5. Chain repair (two-hop). A manager pin holds one brand at its exact floor, so the
+//    brand whose only trained person that is cannot be staffed by a one-hop move.
+//    A standby colleague trained on the pinned brand must unlock the swap.
+const chainData: AppData = {
+  version: 1,
+  pods: [{ id: 'pod-test', name: 'Test pod', lead_employee_id: null }],
+  employees: [
+    {
+      id: 'e-mover',
+      name: 'Mover',
+      pod_id: 'pod-test',
+      role: 'Specialist',
+      default_weekly_offs: [],
+      preferences: { preferred_off_days: [], notes: '' },
+      status: 'ACTIVE',
+    },
+    {
+      id: 'e-backfill',
+      name: 'Backfill',
+      pod_id: 'pod-test',
+      role: 'Relief',
+      default_weekly_offs: [],
+      preferences: { preferred_off_days: [], notes: '' },
+      status: 'ACTIVE',
+    },
+  ],
+  brands: [
+    {
+      id: 'br-source',
+      name: 'Source',
+      operating_rule: '365_DAYS',
+      pod_id: 'pod-test',
+      code: 'SRC',
+    },
+    {
+      id: 'br-target',
+      name: 'Target',
+      operating_rule: '365_DAYS',
+      pod_id: 'pod-test',
+      code: 'TGT',
+    },
+  ],
+  processes: [
+    {
+      id: 'pr-source',
+      brand_id: 'br-source',
+      name: 'Service',
+      operating_rule_override: null,
+      min_headcount_default: 1,
+      day_specific_min_headcount: {},
+    },
+    {
+      id: 'pr-target',
+      brand_id: 'br-target',
+      name: 'Service',
+      operating_rule_override: null,
+      min_headcount_default: 1,
+      day_specific_min_headcount: {},
+    },
+  ],
+  assignments: [
+    {
+      id: 'as-1',
+      employee_id: 'e-mover',
+      brand_id: 'br-source',
+      process_id: 'pr-source',
+      is_primary_owner: true,
+    },
+    {
+      id: 'as-2',
+      employee_id: 'e-mover',
+      brand_id: 'br-target',
+      process_id: 'pr-target',
+      is_primary_owner: true,
+    },
+    {
+      id: 'as-3',
+      employee_id: 'e-backfill',
+      brand_id: 'br-source',
+      process_id: 'pr-source',
+      is_primary_owner: false,
+    },
+  ],
+  timeOff: [],
+  holidays: [],
+  overrides: [
+    {
+      id: 'ov-1',
+      date: '2026-12-01',
+      employee_id: 'e-mover',
+      kind: 'ASSIGN_BRAND',
+      brand_id: 'br-source',
+      process_id: 'pr-source',
+      note: 'Pinned to Source',
+    },
+  ],
+};
+
+const chainRoster = generateRoster(chainData, '2026-12');
+const chainDay = chainRoster.entries.filter((entry) => entry.date === '2026-12-01');
+const chainMover = chainDay.find((entry) => entry.employee_id === 'e-mover');
+const chainBackfill = chainDay.find((entry) => entry.employee_id === 'e-backfill');
+check(
+  'chain repair moves the specialist onto the uncovered brand',
+  chainMover?.brand_id === 'br-target',
+  String(chainMover?.brand_id),
+);
+check(
+  'chain repair backfills the released brand from standby',
+  chainBackfill?.brand_id === 'br-source',
+  String(chainBackfill?.brand_id),
+);
+check(
+  'chain repair records the two-step trace',
+  Boolean(chainMover?.pulled_from === 'br-source' && chainMover?.note?.includes('backfilled')),
+  String(chainMover?.note),
+);
+check(
+  'chain repair leaves no uncovered cell in the month',
+  chainRoster.coverage.every((cell) => !cell.operating || cell.assigned >= cell.required),
+  `${chainRoster.coverage.filter((cell) => cell.operating && cell.assigned < cell.required).length} gaps`,
+);
+
+// 6. The lookahead must never buy fatigue protection with coverage.
+check(
+  'lookahead keeps December coverage',
+  december.stats.coverage_rate >= 99.5,
+  `${december.stats.coverage_rate.toFixed(1)}%`,
+);
+check(
+  'lookahead keeps December blockers at the modelled absence',
+  december.stats.blocker_count <= 3,
+  String(december.stats.blocker_count),
+);
+
+// 7. Comp-off accrual: a rest day worked is a rest day owed, and the balance is derived.
+const compOffCreditsAll = compOffCredits(data);
+const devikaCredits = compOffCreditsAll.filter((credit) => credit.employee_id === 'e09');
+check(
+  'seeded rest-day pins earn comp-off credits',
+  devikaCredits.length === 2,
+  `${devikaCredits.length} credits`,
+);
+check(
+  'comp-off credits expire 30 days after the day worked',
+  compOffCreditsAll.every(
+    (credit) => credit.expires_on === addDays(credit.earned_on, COMP_OFF_VALID_DAYS),
+  ),
+);
+check(
+  'comp-off balance reports what is still usable',
+  compOffLedger(data, '2026-12-31').get('e09')?.available === 2,
+  String(compOffLedger(data, '2026-12-31').get('e09')?.available),
+);
+check(
+  'unused comp-off credits lapse after the validity window',
+  compOffLedger(data, '2027-02-28').get('e09')?.expired === 2,
+  String(compOffLedger(data, '2027-02-28').get('e09')?.expired),
+);
+const withCompOffTaken: AppData = {
+  ...data,
+  timeOff: [
+    ...data.timeOff,
+    {
+      id: 't-test-comp',
+      employee_id: 'e09',
+      type: 'COMP_OFF',
+      start_date: '2026-12-20',
+      end_date: '2026-12-20',
+      status: 'APPROVED',
+      note: 'Audit fixture',
+    },
+  ],
+};
+check(
+  'a comp-off day taken reduces the balance',
+  compOffLedger(withCompOffTaken, '2026-12-31').get('e09')?.available === 1,
+  String(compOffLedger(withCompOffTaken, '2026-12-31').get('e09')?.available),
+);
+const ordinaryDayPin: AppData = {
+  ...data,
+  overrides: [
+    { id: 'o-test-day', date: '2026-12-09', employee_id: 'e09', kind: 'WORK_ON_OFF', note: 'Wednesday' },
+  ],
+};
+check(
+  'a pin on an ordinary working day earns no credit',
+  compOffCredits(ordinaryDayPin).length === 0,
+  `${compOffCredits(ordinaryDayPin).length}`,
+);
+check(
+  'validator surfaces the comp-off balance',
+  december.conflicts.some(
+    (conflict) => conflict.code === 'COMP_OFF_BALANCE' && conflict.employee_id === 'e09',
+  ),
 );
 
 if (failures.length) {

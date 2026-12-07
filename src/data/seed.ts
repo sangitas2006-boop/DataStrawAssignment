@@ -13,7 +13,7 @@ import type {
 } from '../types';
 
 /**
- * Fictional sample operation. 32 people, 5 pods, 12 brands, 26 processes.
+ * Fictional sample operation. 33 people, 5 pods, 12 brands, 26 processes.
  * Names, brands and leaves are invented; nothing here is client data.
  *
  * Staffing shape (deliberate, so the assessment cases are all reachable):
@@ -324,8 +324,9 @@ const TIME_OFF_SEED: TimeOffEntry[] = [
 
 /**
  * One deliberate manager override: Wildroot's owner worked two Sundays during a
- * backlog, which produces an 8-day run and a fatigue warning. This is the only
- * pin in the seed, so "clear pins" has something to clear.
+ * backlog, which produces a long run, a fatigue warning and two comp-off credits
+ * that expire in January. These are the only pins in the seed, so "clear pins"
+ * has something to clear and the comp-off ledger has something to show.
  */
 const OVERRIDE_SEED: RosterOverride[] = [
   {

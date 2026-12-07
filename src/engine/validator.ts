@@ -23,6 +23,7 @@ import {
   weekdayOf,
 } from './calendar';
 import { findReplacementCandidates } from './replacements';
+import { availableCredits, compOffLedger, COMP_OFF_VALID_DAYS } from './compoff';
 
 const STATE_CAUSE: Partial<Record<EntryState, string>> = {
   WEEKLY_OFF: 'weekly off',
@@ -51,6 +52,8 @@ const DEFAULT_ROOT_CAUSE: Record<ConflictCode, string> = {
   WEEKLY_OFF_FAIRNESS: 'Weekly-off patterns were set per person, not balanced for the month.',
   MONTH_BOUNDARY: 'The absence window extends past the selected month.',
   MID_MONTH_RULE_CHANGE: 'The brand calendar changed inside the selected month.',
+  COMP_OFF_BALANCE:
+    'Working a configured rest day or holiday earns one comp off, valid for 30 days.',
 };
 
 function dayAfter(iso: string): string {
@@ -744,6 +747,60 @@ export function validateRoster(
         suggestions: [],
       });
     }
+  }
+
+  // ---- 15. Comp-off balance: the rest day owed for working a rest day ---------------
+  // A WORK_ON_OFF pin on a configured weekly off or an applicable holiday earns one
+  // comp off, valid for COMP_OFF_VALID_DAYS. The ledger is derived, so it follows the
+  // pins: clear the pin and the credit goes with it.
+  for (const balance of compOffLedger(data, monthEnd).values()) {
+    if (!balance.available && !balance.expired) continue;
+    const employee = employeeById.get(balance.employee_id);
+    if (!employee) continue;
+
+    const credits = availableCredits(data, employee.id, monthEnd);
+    const windows = credits
+      .map((credit) => `${shortDate(credit.earned_on)} → ${shortDate(credit.expires_on)}`)
+      .join(', ');
+    const titleParts: string[] = [];
+    if (balance.available) {
+      titleParts.push(
+        `${balance.available} comp-off credit${balance.available === 1 ? '' : 's'} to use`,
+      );
+    }
+    if (balance.expired) titleParts.push(`${balance.expired} lapsed unused`);
+
+    push({
+      code: 'COMP_OFF_BALANCE',
+      severity: balance.expiring_soon ? 'warning' : 'info',
+      date: monthEnd,
+      brand_id: null,
+      process_id: null,
+      employee_id: employee.id,
+      title: `${employee.name} — ${titleParts.join(' · ')}`,
+      root_cause: `Working a rest day earned ${balance.credits} comp off${
+        balance.credits === 1 ? '' : 's'
+      }; ${balance.taken} day${balance.taken === 1 ? '' : 's'} taken. Each credit is valid for ${COMP_OFF_VALID_DAYS} days.`,
+      impact: balance.available
+        ? `A rest day is owed before ${shortDate(
+            balance.next_expiry ?? monthEnd,
+          )} or the credit lapses.`
+        : 'No usable credit remains; the rest day was either taken or lost.',
+      detail: [
+        credits.length ? `Valid: ${windows}.` : 'No credit is still valid on this date.',
+        balance.outstanding
+          ? `${balance.outstanding} comp-off day${
+              balance.outstanding === 1 ? '' : 's'
+            } taken without a credit on record (granted before this plan).`
+          : '',
+        balance.available
+          ? 'Book a comp off under Time off, or clear the WORK_ON_OFF pin if the trade was never agreed.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      suggestions: [],
+    });
   }
 
   return conflicts.sort((a, b) => {

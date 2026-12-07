@@ -3,7 +3,7 @@ import type { AppData, Roster } from '../types';
 import { RULE_LABEL, SEVERITY_RANK, WEEKDAY_LABEL } from '../types';
 import { longDate, monthLabel, shortDate } from '../engine/calendar';
 import { diffPublished, publishedFor } from '../engine/diff';
-import { Panel, StatCard, Tag } from '../components/ui';
+import { Panel, Tag } from '../components/ui';
 import { CONFLICT_LABEL } from '../types';
 import type { ViewKey } from '../nav';
 
@@ -89,10 +89,10 @@ export function Overview({
 
   return (
     <div className="overview">
-      <section className="hero">
-        <div className="hero__copy">
-          <p className="eyebrow">Roster month · {monthLabel(month)}</p>
-          <h2 className="hero__title">
+      <section className="ledger">
+        <div>
+          <p className="ledger__kicker">Roster month · {monthLabel(month)}</p>
+          <h2 className="ledger__title">
             {published
               ? drift.length
                 ? `${drift.length} change${
@@ -105,7 +105,7 @@ export function Overview({
                   } need a decision before you publish.`
                 : 'Every operating day is covered on the current rules.'}
           </h2>
-          <p className="hero__sub">
+          <p className="ledger__sub">
             {stats.active_employee_count} people across {stats.brand_count} brands and{' '}
             {stats.process_count} processes. {stats.filled_slots} of {stats.operating_slots}{' '}
             staffing slots filled this month ({stats.coverage_rate.toFixed(1)}%).
@@ -115,51 +115,29 @@ export function Overview({
               Open the roster
             </button>
             <button type="button" className="btn" onClick={() => onNavigate('conflicts')}>
-              Review{' '}
-              {stats.blocker_count + stats.critical_count + stats.warning_count} flags
+              Review {stats.blocker_count + stats.critical_count + stats.warning_count} flags
             </button>
           </div>
         </div>
-        <div className="hero__figure">
-          <span className="hero__figure-value">{stats.coverage_rate.toFixed(1)}%</span>
-          <span className="hero__figure-label">coverage against published floors</span>
-          <div className="hero__figure-rule">
-            <span style={{ width: `${Math.min(100, stats.coverage_rate)}%` }} />
-          </div>
-        </div>
-      </section>
 
-      <div className="stat-grid">
-        <StatCard
-          label="Coverage"
-          value={`${stats.coverage_rate.toFixed(1)}%`}
-          note={`${stats.filled_slots} / ${stats.operating_slots} slots`}
-          tone={stats.coverage_rate > 99 ? 'good' : 'warning'}
-        />
-        <StatCard
-          label="Blocking"
-          value={stats.blocker_count}
-          note="uncovered process-days"
-          tone={stats.blocker_count ? 'critical' : 'good'}
-        />
-        <StatCard
-          label="Warnings"
-          value={stats.warning_count}
-          note={`${stats.fairness_spread} d off-spread · ${stats.max_consecutive_days} d longest run`}
-          tone={stats.warning_count ? 'warning' : 'neutral'}
-        />
-        <StatCard label="Working days" value={stats.working_days} note="person-days assigned" />
-        <StatCard
-          label="Leave & comp"
-          value={stats.leave_days + stats.comp_off_days}
-          note="approved days off"
-        />
-        <StatCard
-          label="Holiday"
-          value={stats.holiday_days}
-          note={`${holidays.length} closures this month`}
-        />
-      </div>
+        <dl className="ledger__figures">
+          <div>
+            <dt>Working days</dt>
+            <dd>{stats.working_days}</dd>
+            <dd className="ledger__note">person-days assigned</dd>
+          </div>
+          <div>
+            <dt>Leave &amp; comp</dt>
+            <dd>{stats.leave_days + stats.comp_off_days}</dd>
+            <dd className="ledger__note">approved days off</dd>
+          </div>
+          <div>
+            <dt>Holiday</dt>
+            <dd>{stats.holiday_days}</dd>
+            <dd className="ledger__note">{holidays.length} closures</dd>
+          </div>
+        </dl>
+      </section>
 
       <div className="two-col">
         <Panel
@@ -248,7 +226,7 @@ export function Overview({
                             (employee) => employee.id === conflict.suggestions[0].employee_id,
                           )?.name ?? 'a free colleague'
                         } — ${conflict.suggestions[0].reason.toLowerCase()}.`
-                      : conflict.detail.slice(0, 150)}
+                      : conflict.detail}
                   </p>
                 </li>
               ))}

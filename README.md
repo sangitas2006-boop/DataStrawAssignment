@@ -7,7 +7,7 @@ manager overrides into a month of coverage — then tells you exactly where the 
 could plug each gap, and what a change would cost before you commit it.
 
 Built for the Datastraw "Smart Roster Management System" assessment. Sample data is fictional:
-32 people, 5 pods, 12 brands, 26 processes.
+33 people, 5 pods, 12 brands, 26 processes.
 
 ---
 
@@ -31,6 +31,9 @@ Built for the Datastraw "Smart Roster Management System" assessment. Sample data
   whole month and the delta in criticals/warnings/coverage is shown before you apply it.
 - **Manual edits that survive** — a manager decision is stored as a pin (force-off, or assign to a
   brand/process) and re-applied on every regeneration.
+- **Comp-off accrual** — a `WORK_ON_OFF` pin on a configured weekly off (or a holiday that applies to
+  that person's brands) earns one comp off, valid for 30 days. The balance is derived from pins minus
+  approved comp-off days, shown per person, and flagged before it lapses.
 - **Five roster levels** — company, pod, brand, process, person, plus a coverage matrix.
 - **Exports** — roster CSV, coverage CSV, conflict CSV, full JSON workspace export/import.
 
@@ -58,6 +61,10 @@ bun run check      # engine audit: builds 3 months, prints coverage + conflicts
 The app stores its state in `localStorage`. **Configure → Data** has JSON export/import, a
 "clear this month's pins" action and a reset to the sample dataset.
 
+Two routes, both static: `/` is the product homepage (what the system does, the numbers it
+checks, how a month runs), and `#/workspace` is the application itself. The wordmark in the
+workspace rail returns to the homepage.
+
 ---
 
 ## Stack and structure
@@ -69,10 +76,11 @@ roster is **derived state**: a pure function of `AppData` + month. That single d
 ```
 src/
 ├── types/index.ts        # domain model: pods, employees, brands, processes, roster, conflicts
-├── data/seed.ts          # fictional 32-person sample dataset
+├── data/seed.ts          # fictional 33-person sample dataset
 ├── engine/
 │   ├── calendar.ts       # month dates, weekdays, holiday resolution, operating rules, floors
-│   ├── scheduler.ts      # day statuses → per-brand allocation → repair pass → coverage ledger
+│   ├── scheduler.ts      # day statuses → per-brand allocation → one-hop and chain repair
+│   ├── compoff.ts        # derived comp-off ledger: credits, 30-day validity, balance
 │   └── validator.ts      # conflict objects, causes, candidate cover suggestions
 ├── store/
 │   ├── store.tsx         # localStorage-backed React store
@@ -82,8 +90,10 @@ src/
 │   ├── CellInspector.tsx # day detail + edits + suggestions
 │   ├── ConflictCard.tsx  # explained conflict + one-click cover
 │   ├── ChangeSimulator.tsx
+│   ├── Logo.tsx          # inline SVG mark (the favicon lives in public/logo.svg)
 │   └── ui.tsx
 ├── views/
+│   ├── Home.tsx          # marketing page at / (workspace is #/workspace)
 │   ├── Overview.tsx  Roster.tsx  Coverage.tsx
 │   ├── Conflicts.tsx People.tsx  Configure.tsx
 │   └── Assumptions.tsx (rules drawer)
@@ -142,13 +152,22 @@ then a force-off pin, then fixed weekly offs. Everyone else is available.
 
 **Step C — allocate.** Brands that operate that day are sorted by *slack* (eligible people minus
 people needed). Each brand is solved as a small set-cover: while any process is below its floor,
-pick the available candidate who covers the most unmet processes, preferring the primary owner.
-An employee can only be placed once, so brands compete for shared people — the multi-brand case is
-real, not decorative.
+pick the available candidate who covers the most unmet processes. Selection is lexicographic —
+more processes covered always wins, and primary ownership, current run length, month workload and
+reservation only order candidates that cover the same amount. (A blended score used to let a long
+run subtract more than a process was worth and leave a needed cell empty.)
 
-**Step D — repair.** If a brand is still short and someone is already working another brand, that
-person is moved only if the releasing brand stays above every floor. The move is written on the day
-as `pulled_from`, and the validator raises a `MULTI_BRAND_IMPACT` warning.
+Before allocating, the solver also **reserves** anyone who is the only eligible cover for an
+operating process today +1 or +2 days: spending the sole cover of a coming peak day is penalised,
+never forbidden. An employee can only be placed once, so brands compete for shared people — the
+multi-brand case is real, not decorative.
+
+**Step D — repair, one hop then a chain.** If a brand is still short and someone is already working
+another brand, that person is moved if the releasing brand stays above every floor. If it does not,
+a **two-hop** move is attempted: a standby colleague who is trained for *every* process the mover
+was holding backfills the releasing brand, and the mover crosses to the gap. The move is written on
+the day as `pulled_from` plus a note naming the backfill, and the validator raises a
+`MULTI_BRAND_IMPACT` warning.
 
 **Step E — validate.** A separate pure module re-reads the entries and the coverage ledger and emits
 conflicts with a cause (who is on leave, who is off, who is on another brand) and ranked cover
@@ -196,6 +215,7 @@ roster object. Any edit to `AppData` re-runs A–E in a `useMemo`, so the month 
 | `PENDING_TIME_OFF` | warning | A pending request overlaps rostered days (not enforced until approved) |
 | `MONTH_BOUNDARY` | info | An approved absence starts before or ends after the selected month |
 | `MID_MONTH_RULE_CHANGE` | info | A brand calendar changed inside the month; states how many process-days opened/closed |
+| `COMP_OFF_BALANCE` | warning / info | A rest day worked earned a comp off (30-day validity); warns before an unused credit lapses |
 | `PREFERENCE_VIOLATION` | info | Preferred off day worked; aggregated per person for the month |
 | `COVERED_BY_BACKUP` | info | Approved absence covered by a backup; floor met |
 
@@ -423,8 +443,9 @@ that; UI polish last.
 Rota Desk models the operation as pods → brands → processes → assignments, and treats the monthly
 roster as derived state produced by a deterministic constraint solver. Each day resolves brand
 calendars (including dated mid-month changes), staffing floors, employment windows and hard
-availability first, then allocates people to brands by scarcity with primary-owner preference, a
-fairness tie-break and a constrained repair pass. A separate validator converts every shortfall into
+availability first, then allocates people to brands by scarcity with coverage-first selection, a
+fairness and next-day-reservation tie-break, and a one-hop-then-chain repair pass. A separate
+validator converts every shortfall into
 an explained, typed conflict with scope, root cause, impact chain and scored cover candidates.
 Manual edits are stored as pins — never as edits to the roster — so they survive regeneration, and a
 published snapshot sits alongside them so post-publish drift is shown as a Before → After log

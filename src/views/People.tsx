@@ -1,7 +1,8 @@
 import { Fragment, useMemo, useState } from 'react';
 import type { AppData, Roster } from '../types';
 import { STATE_CODE, STATE_LABEL, WEEKDAY_LABEL } from '../types';
-import { monthDates } from '../engine/calendar';
+import { monthDates, shortDate } from '../engine/calendar';
+import { compOffLedger } from '../engine/compoff';
 import { Panel, Tag } from '../components/ui';
 import { cx } from '../lib/utils';
 
@@ -15,6 +16,12 @@ export function PeopleView({
   month: string;
 }) {
   const dates = useMemo(() => monthDates(month), [month]);
+  // Balances are read as of the end of the month being viewed, so the number does
+  // not drift with the wall clock.
+  const compOff = useMemo(
+    () => compOffLedger(data, dates[dates.length - 1] ?? `${month}-01`),
+    [data, dates, month],
+  );
   const [expanded, setExpanded] = useState<string | null>(null);
   const [podFilter, setPodFilter] = useState('all');
 
@@ -46,11 +53,12 @@ export function PeopleView({
         leave: count('LEAVE') + count('COMP_OFF') + count('UNAVAILABLE'),
         holiday: count('HOLIDAY_OFF'),
         standby: count('STANDBY'),
+        compOff: compOff.get(employee.id),
         daily,
         pod: data.pods.find((p) => p.id === employee.pod_id),
       };
     });
-  }, [data, roster.entries, podFilter]);
+  }, [data, roster.entries, podFilter, compOff]);
 
   const maxOffs = Math.max(1, ...rows.map((row) => row.offs));
   const minOffs = Math.min(...rows.map((row) => row.offs));
@@ -102,6 +110,7 @@ export function PeopleView({
               <th className="num">Off</th>
               <th className="num">Leave</th>
               <th className="num">Free</th>
+              <th className="num">Comp off</th>
               <th>Balance</th>
             </tr>
           </thead>
@@ -146,6 +155,17 @@ export function PeopleView({
                     <td className="num mono">{row.offs}</td>
                     <td className="num mono">{row.leave}</td>
                     <td className="num mono">{row.standby}</td>
+                    <td className="num">
+                      <span className="mono">{row.compOff?.available ?? 0}</span>
+                      {row.compOff?.next_expiry && (
+                        <span className="muted small block">
+                          by {shortDate(row.compOff.next_expiry)}
+                        </span>
+                      )}
+                      {!row.compOff?.available && row.compOff?.expired ? (
+                        <span className="muted small block">{row.compOff.expired} lapsed</span>
+                      ) : null}
+                    </td>
                     <td>
                       <div className="meter meter--tight">
                         <div className="meter__bar">
@@ -157,7 +177,7 @@ export function PeopleView({
                   </tr>
                   {isOpen && (
                     <tr className="strip-row">
-                      <td colSpan={9}>
+                      <td colSpan={10}>
                         <div className="strip">
                           {dates.map((date) => {
                             const entry = row.daily.get(date);
@@ -209,6 +229,11 @@ export function PeopleView({
             Because weekly offs are a hard constraint, the practical lever is the pattern people
             were hired onto — not the monthly solve. Rotating patterns live in{' '}
             <em>Configure → People</em>.
+          </p>
+          <p className="small">
+            Working a configured rest day trades a day off for coverage, so each
+            <code> WORK_ON_OFF </code> pin earns one comp off, valid for 30 days. The column above
+            is that balance: credits earned minus approved comp-off days taken.
           </p>
           <p className="small muted">
             {totalStandby} person-days are available but unassigned. That is the pool used first for

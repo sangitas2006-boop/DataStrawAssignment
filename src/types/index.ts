@@ -260,7 +260,8 @@ export type ConflictCode =
   | 'CONSECUTIVE_DAYS'
   | 'WEEKLY_OFF_FAIRNESS'
   | 'MONTH_BOUNDARY'
-  | 'MID_MONTH_RULE_CHANGE';
+  | 'MID_MONTH_RULE_CHANGE'
+  | 'COMP_OFF_BALANCE';
 
 /**
  * blocker  — a hard rule is broken (uncovered floor, no staff, double booking).
@@ -300,6 +301,7 @@ export const CONFLICT_LABEL: Record<ConflictCode, string> = {
   WEEKLY_OFF_FAIRNESS: 'Weekly-off imbalance',
   MONTH_BOUNDARY: 'Leave crosses the month boundary',
   MID_MONTH_RULE_CHANGE: 'Calendar changed mid-month',
+  COMP_OFF_BALANCE: 'Comp-off owed or lapsing',
 };
 
 export interface CoverSuggestion {
