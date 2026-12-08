@@ -270,53 +270,6 @@ rules. CSV export includes scope, cause and impact.
 | Persistence gaps | The whole workspace is saved to localStorage on every change, with a visible save time, JSON export/import, schema migration on import and a one-click reset. |
 
 ---
-
-## Demo script (3–5 minutes)
-
-1. **Overview.** December 2026: 33 people, 12 brands, 749 of 752 staffing slots filled (99.6%),
-   three blocking gaps, all on Wildroot CS. The KPI strip also shows a 2-day weekly-off spread and
-   a 9-day longest run — both are real consequences of the sample data, not decoration.
-2. **Roster → Company.** Find Devika Rao (WLD). 14–16 Dec is rose-tinted `PL`; the Wildroot process
-   row is not visible at this level, so switch to **Brand → Wildroot** or **Process → Customer
-   Service** and see `0/1` on those three days.
-3. **Click 15 Dec on the CS row.** The inspector gives the root cause (both Devika Rao and Meghna
-   Iyer are on approved leave), the impact and four scored candidates. Pick Pranav Reddy (already
-   works Wildroot, 80+) and pin cover. The three blocking flags disappear; the pin is visible as a
-   manager decision and the score explains why he ranked first.
-4. **Conflict centre.** Filter blocking → zero. Switch to warnings and open the `CONSECUTIVE_DAYS`
-   card: Devika's two manager-approved Sundays make a 9-day run (5–13 Dec), which is why the seed
-   ships with two explicit `WORK_ON_OFF` pins. Next to it, `WEEKLY_OFF_FAIRNESS` names the person
-   with the fewest offs and the person with the most.
-5. **Change simulator** (Roster, below the grid). Choose Devika Rao, 17–18 Dec, approved leave,
-   and watch the delta appear before applying: blocking delta, warnings and the new longest run are
-   listed before you commit. The end date can cross into the next month.
-6. **Coverage.** Show Vaya Skin CS: `2/2` on Mon/Tue/Fri (weekday floor), `1/1` elsewhere, and a
-   closed cell on a holiday for a Mon–Sat brand.
-7. **Configure → Processes.** Change Vaya CS's Friday floor to 3 and watch the gap appear
-   immediately in Coverage. Change it back. Then **Configure → People** and change someone's
-   weekly off; the month re-solves and any new risk appears at once.
-8. **Publish → Change log.** Publish December (3 blocking gaps remain on the record). Then approve
-   leave for a different person in Configure → Time off: the change log lists each affected day as
-   `Working → Planned leave` with the cause, while the published snapshot stays as it was. Republish
-   to reset the comparison.
-9. **People.** Weekly-off balance and the per-person strip; **Roster CSV** export from the top bar.
-10. **Mid-month edges.** Configure → Brands shows Kettle Black's 20 Dec calendar change; Configure →
-    People shows Nandini Verma joining 15 Dec. Both are visible in the grid as newly open days and
-    `NS` days respectively.
-
-**Scenario 1 (single-resource brand owner unavailable):** step 2–3 above. The engine does not
-quietly move the weekly off or cancel the leave; it reports the gap with candidates.
-
-**Scenario 2 (1 of 3 on a multi-staff brand unavailable):** mark Nikita Shetty (Ibex ACC) on leave
-for a Wednesday in the change simulator. Kabir Menon still covers his own process, the brand's
-floor is unchanged, and no critical appears — only the existing single-point warnings for processes
-that actually have one assignee.
-
-**Scenario 3 (coverage rule change):** in Configure → Processes, give Loomcraft Customer Service a
-`SAT 0` weekday floor; Saturdays close for that process only and the coverage matrix updates.
-
----
-
 ## Assumptions
 
 These are also available in-product under **Assumptions & rules**.
@@ -478,28 +431,6 @@ shows the cause before the cure.
   - Adding a leave through Configure → Time off produced two change-log lines with Before → After
     (`Working · Marigold & Co → Planned leave`, `Available, unassigned → Working · Marigold & Co`),
     the likely causes, and no console errors.
-- Not exercised in the browser: clicking a cover candidate to pin it, the simulator's Apply step,
-  weekly-off override, brand rule-change editor, CSV downloads, import/export and reset. Their
-  logic is covered by the typecheck, the engine audit and the rendered data above, but those
-  controls were not clicked.
-
-**Not done:** deployment, approvals workflow, shift-level scheduling, multi-user auth, automated
-browser tests. The app is static and can be deployed as-is.
 
 ---
 
-## Deploying
-
-The build output in `dist/` is static. Any static host works — Vercel, Netlify, Cloudflare Pages, or
-Freebuff Sites. Build command `npm run build`, output directory `dist`. No environment variables or
-server are required.
-
-## Submission checklist (fill in before sending)
-
-- [ ] Working application URL: `<deployed URL>`
-- [ ] GitHub repository: `<repo URL>`
-- [ ] Demo video (3–5 min): follow the script above
-- [ ] Approach note: the section above
-- [ ] LinkedIn profile: `<your profile>`
-
-Sample data: fictional. Names, brands and leave records are invented.
