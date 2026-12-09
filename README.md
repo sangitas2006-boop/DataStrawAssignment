@@ -9,6 +9,8 @@ could plug each gap, and what a change would cost before you commit it.
 Built for the Datastraw "Smart Roster Management System" assessment. Sample data is fictional:
 33 people, 5 pods, 12 brands, 26 processes.
 
+Demo Video Link: https://youtu.be/Y7Lchg68w50
+
 ---
 
 ## What it does
